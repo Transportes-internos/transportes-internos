@@ -169,7 +169,7 @@ thead{display:none}tr{display:block;padding:10px 14px;border-top:1px solid var(-
             <div id="dia"></div>
           </div></div>
         </div>
-        <div class="caja" id="cajaMias"><h2>Mis solicitudes</h2><div id="mias"></div></div>
+        <div class="caja" id="cajaMias"><h2 id="tMias"></h2><div id="mias"></div></div>
       </section>
       <section data-v="solicitudes">
         <div class="caja"><h2>Por responder</h2><div id="porResponder"></div></div>
@@ -212,14 +212,14 @@ if (!(window.google && google.script)) window.google = (() => {
   const b64 = (x) => btoa(String.fromCharCode(...(typeof x === 'string' ? u8(x) : x)));
   const uuid = () => { const h = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join(''); return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-'); };
   const hoja = (n) => ({
-    getLastRow: () => M.h[n].length, getMaxRows: () => 1e6, setFrozenRows() {},
+    getLastRow: () => M.h[n].length, getMaxRows: () => 1e6, setFrozenRows() {}, deleteRow: (f) => { M.h[n].splice(f - 1, 1); },
     getRange: (f, c, nf, nc) => { const o = { setNumberFormat: () => o, setFontWeight: () => o, setValues: (v) => { v.forEach((x, i) => { M.h[n][f - 1 + i] = x.slice(); }); return o; }, getDisplayValues: () => M.h[n].slice(f - 1, f - 1 + nf).map((x) => Array.from({ length: nc }, (_, i) => x[c - 1 + i] || '')) }; return o; }
   });
-  const libro = { getId: () => 'local', getUrl: () => '', getSheets: () => [null], deleteSheet() {}, insertSheet: (n) => { M.h[n] = []; return hoja(n); }, getSheetByName: hoja };
-  const PropertiesService = { getScriptProperties: () => ({ getProperty: (k) => Object.hasOwn(M.p, k) ? M.p[k] : null, setProperty: (k, v) => { M.p[k] = String(v); } }) };
+  const libro = { getId: () => 'local', getUrl: () => '', getSheets: () => [], deleteSheet() {}, insertSheet: (n) => { M.h[n] = []; return hoja(n); }, getSheetByName: (n) => M.h[n] ? hoja(n) : null };
+  const PropertiesService = { getScriptProperties: () => ({ getProperty: (k) => Object.hasOwn(M.p, k) ? M.p[k] : null, setProperty: (k, v) => { M.p[k] = String(v); }, deleteProperty: (k) => { delete M.p[k]; } }) };
   const CacheService = { getScriptCache: () => ({ get: (k) => cache[k] && cache[k][1] > Date.now() ? cache[k][0] : null, put: (k, v, s) => { cache[k] = [v, Date.now() + s * 1000]; }, remove: (k) => { delete cache[k]; } }) };
   const LockService = { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) };
-  const SpreadsheetApp = { flush() {}, openById: () => libro, create: () => { M.h = {}; return libro; } };
+  const SpreadsheetApp = { flush() {}, openById: () => libro, getActiveSpreadsheet: () => null, create: () => { M.h = {}; return libro; } };
   const Utilities = {
     Charset: { UTF_8: 1 }, getUuid: uuid, base64Encode: b64, base64EncodeWebSafe: (x) => b64(x).replace(/\+/g, '-').replace(/\//g, '_'), computeHmacSha256Signature: hmac,
     formatDate: (d, z, f) => { const t = new Intl.DateTimeFormat('sv-SE', { timeZone: z, dateStyle: 'short', timeStyle: 'short' }).format(d); return f === 'yyyy-MM-dd' ? t.slice(0, 10) : t; }
@@ -228,7 +228,7 @@ if (!(window.google && google.script)) window.google = (() => {
   const servidor = (() => {
 /**
  * Solicitud de camiones · Transportes Internos
- * Los datos se guardan en una hoja de cálculo privada de quien publica el sitio.
+ * Los datos se guardan en la hoja de cálculo TRANSPORTE INTERNO, privada de quien publica el sitio.
  * Aquí no hay ninguna contraseña: la de la monitora se crea en la página la
  * primera vez, y de todas se guarda solo una huella que no se puede leer.
  *
@@ -246,10 +246,25 @@ const HOJAS = {
 
 function doGet() {
   let pagina;
-  try { pagina = HtmlService.createHtmlOutputFromFile('Index'); } catch (e) { pagina = HtmlService.createHtmlOutputFromFile('index'); }
+  try { pagina = HtmlService.createHtmlOutputFromFile('Index'); } catch (e) {
+    try { pagina = HtmlService.createHtmlOutputFromFile('index'); } catch (x) {
+      // Sin archivo Index, el script solo atiende a la página publicada en GitHub.
+      return HtmlService.createHtmlOutput('<p style="font:18px sans-serif;padding:24px">El script está funcionando. Copie el enlace de esta página para conectarlo con el sitio.</p>');
+    }
+  }
   return pagina
     .setTitle('Solicitud de camiones')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/** Entrada para la página publicada en GitHub. Pasa por los mismos controles que api(). */
+function doPost(e) {
+  let r;
+  try {
+    const p = JSON.parse(e.postData.contents);
+    r = api(String(p[0]), p[1], p[2]);
+  } catch (x) { r = JSON.stringify({ ok: false, error: 'Solicitud no válida.' }); }
+  return ContentService.createTextOutput(r).setMimeType(ContentService.MimeType.JSON);
 }
 
 /** Única función que usa la página. Las que terminan en _ no se pueden llamar desde afuera. */
@@ -266,7 +281,8 @@ function api(accion, token, datos) {
 
     const deTodos = { solicitar: solicitar_, cancelar: cancelar_ };
     const deMonitora = {
-      responder: responder_, guardarCamion: guardarCamion_, retirarCamion: retirarCamion_,
+      responder: responder_, guardarCamion: guardarCamion_, borrarCamion: borrarCamion_,
+      editarSolicitud: editarSolicitud_, borrarSolicitud: borrarSolicitud_, borrarAcceso: borrarAcceso_,
       guardarAcceso: guardarAcceso_, activarAcceso: activarAcceso_, cambiarClave: cambiarClave_
     };
     const tiene = (o) => Object.prototype.hasOwnProperty.call(o, accion);
@@ -393,14 +409,17 @@ function libro_() {
   if (libroAbierto) return libroAbierto;
   const id = prop_('HOJA_ID');
   if (id) return (libroAbierto = SpreadsheetApp.openById(id));
-  const l = SpreadsheetApp.create('Solicitudes de camiones (datos)');
+  // Si el script se abrió desde una hoja de cálculo (Extensiones > Apps Script), los datos van en esa hoja.
+  const l = SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.create('TRANSPORTE INTERNO');
   Object.keys(HOJAS).forEach((n) => {
+    if (l.getSheetByName(n)) return;
     const h = l.insertSheet(n);
     h.getRange(1, 1, h.getMaxRows(), HOJAS[n].length).setNumberFormat('@');
     h.getRange(1, 1, 1, HOJAS[n].length).setValues([HOJAS[n]]).setFontWeight('bold');
     h.setFrozenRows(1);
   });
-  l.deleteSheet(l.getSheets()[0]);
+  // Quita la pestaña vacía con la que nace la hoja de cálculo.
+  l.getSheets().filter((h) => !HOJAS[h.getName()] && h.getLastRow() === 0).forEach((h) => l.deleteSheet(h));
   props_().setProperty('HOJA_ID', l.getId());
   return (libroAbierto = l);
 }
@@ -420,6 +439,7 @@ function escribir_(nombre, o) {
   const v = HOJAS[nombre].map((c) => { const t = String(o[c] || ''); return /^[=+\-@']/.test(t) ? ' ' + t : t; });
   h.getRange(fila, 1, 1, v.length).setNumberFormat('@').setValues([v]);
 }
+function borrar_(nombre, o) { libro_().getSheetByName(nombre).deleteRow(o.fila); }
 function buscar_(nombre, id) {
   return leer_(nombre).find((x) => x.id === String(id)) || falla_('Ese registro ya no existe.');
 }
@@ -465,16 +485,20 @@ function estado_(yo) {
 }
 
 /* ---------- Solicitudes ---------- */
-function choca_(camionId, fecha, desde, hasta) {
-  return leer_('Solicitudes').find((s) => s.estado === 'Aprobada' && s.camionId === camionId &&
+function choca_(camionId, fecha, desde, hasta, menosId) {
+  return leer_('Solicitudes').find((s) => s.id !== menosId && s.estado === 'Aprobada' && s.camionId === camionId &&
     s.fecha === fecha && s.desde < hasta && desde < s.hasta);
 }
-function solicitar_(d, yo) {
+function cuando_(d) {
   const fecha = String(d.fecha || ''), desde = String(d.desde || ''), hasta = String(d.hasta || '');
   const hora = /^([01]\d|2[0-3]):[0-5]\d$/;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || isNaN(new Date(fecha + 'T12:00:00Z'))) falla_('Elige una fecha.');
-  if (fecha < ahora_('yyyy-MM-dd')) falla_('Esa fecha ya pasó.');
   if (!hora.test(desde) || !hora.test(hasta) || desde >= hasta) falla_('Revisa las horas: la final debe ser después de la inicial.');
+  return { fecha: fecha, desde: desde, hasta: hasta };
+}
+function solicitar_(d, yo) {
+  const { fecha, desde, hasta } = cuando_(d);
+  if (fecha < ahora_('yyyy-MM-dd')) falla_('Esa fecha ya pasó.');
   const descripcion = texto_(d.descripcion, 500, 'Describe el trabajo a realizar.');
   if (!d.camionId) falla_('Elige un camión disponible.');
   const c = buscar_('Camiones', d.camionId);
@@ -509,6 +533,22 @@ function responder_(d) {
   escribir_('Solicitudes', s);
 }
 
+function editarSolicitud_(d) {
+  const s = buscar_('Solicitudes', d.id), t = cuando_(d);
+  if (s.estado !== 'Pendiente' && s.estado !== 'Aprobada') falla_('Esa solicitud ya está cerrada. Solo se puede borrar.');
+  const descripcion = texto_(d.descripcion, 500, 'Describe el trabajo a realizar.');
+  if (d.camionId !== s.camionId) {
+    const c = buscar_('Camiones', d.camionId);
+    if (c.estado !== 'Disponible') falla_('Ese camión no está disponible.');
+    s.camionId = c.id;
+    s.camion = c.nombre;
+  }
+  const o = s.estado === 'Aprobada' && choca_(s.camionId, t.fecha, t.desde, t.hasta, s.id);
+  if (o) falla_('El camión ya está ocupado ese día de ' + o.desde + ' a ' + o.hasta + ' (' + o.proyecto + ').');
+  escribir_('Solicitudes', Object.assign(s, t, { descripcion: descripcion }));
+}
+function borrarSolicitud_(d) { borrar_('Solicitudes', buscar_('Solicitudes', d.id)); }
+
 /* ---------- Camiones y accesos (solo monitora) ---------- */
 function guardarCamion_(d) {
   const nombre = texto_(d.nombre, 60, 'Escribe el nombre del camión.');
@@ -525,28 +565,41 @@ function guardarCamion_(d) {
   c.detalle = texto_(d.detalle, 120);
   c.estado = d.estado === 'En mantenimiento' ? 'En mantenimiento' : 'Disponible';
   escribir_('Camiones', c);
+  if (d.id) leer_('Solicitudes').filter((s) => s.camionId === c.id && s.camion !== nombre).forEach((s) => { s.camion = nombre; escribir_('Solicitudes', s); });
 }
-function retirarCamion_(d) {
+function borrarCamion_(d) {
   const c = buscar_('Camiones', d.id), hoy = ahora_('yyyy-MM-dd');
   if (leer_('Solicitudes').some((s) => s.camionId === c.id && s.fecha >= hoy && (s.estado === 'Aprobada' || s.estado === 'Pendiente'))) {
-    falla_('Ese camión tiene solicitudes de hoy en adelante. Cancélalas o recházalas primero.');
+    falla_('Ese camión tiene solicitudes de hoy en adelante. Bórralas o cámbiales el camión primero.');
   }
-  c.estado = 'Retirado';
-  escribir_('Camiones', c);
+  borrar_('Camiones', c);
 }
 function guardarAcceso_(d) {
-  const persona = texto_(d.persona, 60);
-  const a = d.id ? buscar_('Accesos', d.id) : { id: id_(), estado: 'Activo', proyecto: texto_(d.proyecto, 60, 'Escribe el nombre del proyecto.') };
-  if (norm_(a.proyecto) === 'monitora') falla_('Ese nombre está reservado. Usa otro.');
-  a.persona = persona;
+  const proyecto = texto_(d.proyecto, 60, 'Escribe el nombre del proyecto.');
+  const a = d.id ? buscar_('Accesos', d.id) : { id: id_(), estado: 'Activo', proyecto: proyecto };
+  if (norm_(proyecto) === 'monitora') falla_('Ese nombre está reservado. Usa otro.');
+  const antes = a.proyecto, todos = leer_('Accesos');
+  if (norm_(antes) !== norm_(proyecto) && todos.some((x) => norm_(x.proyecto) === norm_(proyecto))) falla_('Ya existe otro proyecto con ese nombre.');
   if (!d.id || d.clave) {
     const clave = claveValida_(d.clave, 6);
-    if (leer_('Accesos').some((x) => x.id !== a.id && norm_(x.proyecto) === norm_(a.proyecto) && claveCorrecta_('CLAVE_' + x.id, clave))) {
+    if (todos.some((x) => x.id !== a.id && norm_(x.proyecto) === norm_(antes) && claveCorrecta_('CLAVE_' + x.id, clave))) {
       falla_('Otra persona de ese proyecto ya usa esa contraseña. Pon una diferente.');
     }
     ponerClave_('CLAVE_' + a.id, clave);
   }
+  a.persona = texto_(d.persona, 60);
+  a.proyecto = proyecto;
   escribir_('Accesos', a);
+  // El nombre nuevo se aplica a todo el proyecto: las demás personas y sus solicitudes.
+  if (antes !== proyecto) {
+    todos.filter((x) => x.id !== a.id && norm_(x.proyecto) === norm_(antes)).forEach((x) => { x.proyecto = proyecto; escribir_('Accesos', x); });
+    leer_('Solicitudes').filter((x) => x.accesoId !== 'monitora' && norm_(x.proyecto) === norm_(antes)).forEach((x) => { x.proyecto = proyecto; escribir_('Solicitudes', x); });
+  }
+}
+function borrarAcceso_(d) {
+  const a = buscar_('Accesos', d.id);
+  borrar_('Accesos', a);
+  props_().deleteProperty('CLAVE_' + a.id);
 }
 function activarAcceso_(d) {
   const a = buscar_('Accesos', d.id);
@@ -680,29 +733,31 @@ function pintar() {
   $('quien').innerHTML = ico('M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0') + esc(mon ? 'Monitora' : E.persona ? E.persona + ', ' + E.proyecto : E.proyecto);
   $('tPedir').textContent = mon ? 'Nueva reserva' : 'Nueva requisición';
   $('bPedir').textContent = mon ? 'Reservar camión' : 'Enviar solicitud';
-  $('cProyecto').hidden = mon; $('cajaMias').hidden = mon; $('pProyecto').textContent = E.proyecto;
+  $('cProyecto').hidden = mon; $('tMias').textContent = mon ? 'Mis próximas reservas' : 'Mis solicitudes'; $('pProyecto').textContent = E.proyecto;
   opciones($('cCamion'), 'Todos los camiones', E.camiones.map((c) => [c.id, c.nombre]));
   pintarHoras(); pintarCal();
   if (!mon) {
     $('mias').innerHTML = tabla(['Fecha', 'Camión', 'Descripción', 'Tiempo', 'Estado', ''], E.solicitudes.map((s) => [dmy(s.fecha), esc(s.camion) + (s.placa ? `<small>${esc(s.placa)}</small>` : '') + (s.conductor || s.telefono ? `<small>Conductor: ${esc([s.conductor, s.telefono].filter(Boolean).join(', '))}</small>` : ''), esc(s.descripcion), tiempo(s), est(s.estado) + (s.nota ? `<small>${esc(s.nota)}</small>` : ''), /Pendiente|Aprobada/.test(s.estado) && s.fecha >= E.hoy ? bot('cancelar', s.id, 'Cancelar', 'dan') : '']), 'Todavía no ha enviado solicitudes.');
     return;
   }
+  $('mias').innerHTML = tabla(['Fecha', 'Camión', 'Trabajo', 'Tiempo', ''], E.solicitudes.filter((s) => s.proyecto === 'Monitora' && s.estado === 'Aprobada' && s.fecha >= E.hoy).sort((a, b) => a.fecha < b.fecha ? -1 : 1).map((s) => [dmy(s.fecha), esc(s.camion), esc(s.descripcion), tiempo(s), acciones(s)]), 'No tiene reservas próximas.');
   $('porResponder').innerHTML = tabla(['Fecha', 'Proyecto', 'Camión', 'Trabajo', 'Tiempo', ''], pend.sort((a, b) => a.fecha < b.fecha ? -1 : 1).map((s) => {
     const o = E.ocupacion.find((x) => x.camionId === s.camionId && x.fecha === s.fecha && x.desde < s.hasta && s.desde < x.hasta);
-    return [dmy(s.fecha), quien(s), esc(s.camion), esc(s.descripcion), tiempo(s) + (o ? `<small class="err">Choca con ${esc(o.quien)}, ${tiempo(o)}</small>` : ''), `<div class="acc">${bot('aprobar', s.id, 'Aprobar', 'pri')}${bot('rechazar', s.id, 'Rechazar', 'dan')}</div>`];
+    return [dmy(s.fecha), quien(s), esc(s.camion), esc(s.descripcion), tiempo(s) + (o ? `<small class="err">Choca con ${esc(o.quien)}, ${tiempo(o)}</small>` : ''), `<div class="acc">${bot('aprobar', s.id, 'Aprobar', 'pri')}${bot('rechazar', s.id, 'Rechazar')}${bot('editar', s.id, 'Editar')}${bot('borrar', s.id, 'Borrar', 'dan')}</div>`];
   }), 'No hay solicitudes por responder.');
   opciones($('hProyecto'), 'Todos', [...new Set(E.solicitudes.map((s) => s.proyecto))].sort().map((p) => [p, p]));
   opciones($('hCamion'), 'Todos', [...new Map(E.solicitudes.map((s) => [s.camionId, s.camion]))]);
   pintarHistorial(); pintarReporte();
-  $('flota').innerHTML = tabla(['Placa', 'Vehículo', 'Conductor', 'Teléfono', 'Estado', ''], E.camiones.map((c) => [`<b>${esc(c.placa) || 'Sin placa'}</b>`, esc(c.nombre) + (c.detalle ? `<small>${esc(c.detalle)}</small>` : ''), esc(c.conductor) || 'Sin asignar', esc(c.telefono) || 'Sin teléfono', est(c.estado), `<div class="acc">${bot('camion', c.id, 'Editar')}${bot('retirar', c.id, 'Quitar', 'dan')}</div>`]), 'Agregue el primer camión para que los proyectos puedan pedirlo.');
-  $('accesos').innerHTML = tabla(['Proyecto', 'Persona', 'Estado', ''], E.accesos.map((a) => [`<b>${esc(a.proyecto)}</b>`, esc(a.persona) || 'Sin nombre', est(a.estado), `<div class="acc">${bot('acceso', a.id, 'Cambiar contraseña')}${a.estado === 'Activo' ? bot('bloquear', a.id, 'Bloquear', 'dan') : bot('activar', a.id, 'Activar')}</div>`]), 'Agregue un proyecto y póngale su contraseña.');
+  $('flota').innerHTML = tabla(['Placa', 'Vehículo', 'Conductor', 'Teléfono', 'Estado', ''], E.camiones.map((c) => [`<b>${esc(c.placa) || 'Sin placa'}</b>`, esc(c.nombre) + (c.detalle ? `<small>${esc(c.detalle)}</small>` : ''), esc(c.conductor) || 'Sin asignar', esc(c.telefono) || 'Sin teléfono', est(c.estado), `<div class="acc">${bot('camion', c.id, 'Editar')}${bot('borrarCamion', c.id, 'Borrar', 'dan')}</div>`]), 'Agregue el primer camión para que los proyectos puedan pedirlo.');
+  $('accesos').innerHTML = tabla(['Proyecto', 'Persona', 'Estado', ''], E.accesos.map((a) => [`<b>${esc(a.proyecto)}</b>`, esc(a.persona) || 'Sin nombre', est(a.estado), `<div class="acc">${bot('acceso', a.id, 'Editar')}${a.estado === 'Activo' ? bot('bloquear', a.id, 'Bloquear') : bot('activar', a.id, 'Activar')}${bot('borrarAcceso', a.id, 'Borrar', 'dan')}</div>`]), 'Agregue un proyecto y póngale su contraseña.');
   $('hoja').hidden = !/^https:\/\//.test(E.hoja); if (!$('hoja').hidden) $('hoja').href = E.hoja;
 }
+const acciones = (s) => `<div class="acc">${s.estado === 'Aprobada' ? bot('editar', s.id, 'Editar') + bot('cancelar', s.id, 'Cancelar') : ''}${bot('borrar', s.id, 'Borrar', 'dan')}</div>`;
 const quien = (s) => `<b>${esc(s.proyecto)}</b>${s.persona ? `<small>${esc(s.persona)}</small>` : ''}`;
 function pintarHistorial() {
   const f = { p: $('hProyecto').value, c: $('hCamion').value, e: $('hEstado').value, m: $('hMes').value };
   const l = E.solicitudes.filter((s) => s.estado !== 'Pendiente' && (!f.p || s.proyecto === f.p) && (!f.c || s.camionId === f.c) && (!f.e || s.estado === f.e) && (!f.m || s.fecha.startsWith(f.m))).sort((a, b) => a.fecha > b.fecha ? -1 : 1);
-  $('historial').innerHTML = tabla(['Fecha', 'Proyecto', 'Camión', 'Trabajo', 'Tiempo', 'Estado', ''], l.slice(0, 200).map((s) => [dmy(s.fecha), quien(s), esc(s.camion), esc(s.descripcion), tiempo(s), est(s.estado) + (s.nota ? `<small>${esc(s.nota)}</small>` : ''), s.estado === 'Aprobada' ? bot('cancelar', s.id, 'Cancelar', 'dan') : '']), 'Nada que mostrar con esos filtros.') + (l.length > 200 ? '<p class="vacio">Se muestran las 200 más recientes. Use los filtros o abra la hoja de cálculo.</p>' : '');
+  $('historial').innerHTML = tabla(['Fecha', 'Proyecto', 'Camión', 'Trabajo', 'Tiempo', 'Estado', ''], l.slice(0, 200).map((s) => [dmy(s.fecha), quien(s), esc(s.camion), esc(s.descripcion), tiempo(s), est(s.estado) + (s.nota ? `<small>${esc(s.nota)}</small>` : ''), acciones(s)]), 'Nada que mostrar con esos filtros.') + (l.length > 200 ? '<p class="vacio">Se muestran las 200 más recientes. Use los filtros o abra la hoja de cálculo.</p>' : '');
 }
 function pintarReporte() {
   const l = E.solicitudes.filter((s) => s.estado === 'Aprobada' && s.fecha.startsWith($('rMes').value));
@@ -778,8 +833,11 @@ $('app').addEventListener('click', async (e) => {
   if (a === 'rechazar') ventana('Rechazar la solicitud de ' + esc(s.proyecto), res + '<label>Motivo (el proyecto lo verá)<textarea name="nota" maxlength="300"></textarea></label>', 'Rechazar', 'responder', { id }, 'Solicitud rechazada.', true);
   if (a === 'cancelar') ventana(E.rol === 'monitora' ? 'Cancelar la reserva de ' + esc(s.proyecto) : 'Cancelar la solicitud', res + '<p>El camión queda libre a esa hora.</p>', 'Sí, cancelar', 'cancelar', { id }, 'Cancelada.', true);
   if (a === 'camion') ventana(id ? 'Editar vehículo' : 'Registrar vehículo', `<label>Placa<input name="placa" maxlength="20" required value="${esc(c.placa)}"></label><label>Nombre del vehículo<input name="nombre" maxlength="60" required value="${esc(c.nombre)}"></label><label>Conductor<input name="conductor" maxlength="60" value="${esc(c.conductor)}"></label><label>Teléfono del conductor<input name="telefono" type="tel" maxlength="20" value="${esc(c.telefono)}"></label><label>Capacidad o detalle (opcional)<input name="detalle" maxlength="120" value="${esc(c.detalle)}"></label><label>Estado<select name="estado"><option>Disponible</option><option${c.estado === 'En mantenimiento' ? ' selected' : ''}>En mantenimiento</option></select></label>`, 'Guardar', 'guardarCamion', { id }, 'Camión guardado.');
-  if (a === 'retirar') ventana('Quitar ' + esc(c.nombre), '<p>Los proyectos ya no podrán pedirlo. Su historial se conserva.</p>', 'Quitar', 'retirarCamion', { id }, 'Camión quitado.', true);
-  if (a === 'acceso') ventana(id ? 'Acceso de ' + esc(p.proyecto) : 'Agregar acceso', (id ? '' : '<label>Proyecto<input name="proyecto" maxlength="60" required></label>') + `<label>Persona<input name="persona" maxlength="60" value="${esc(p.persona)}"></label><label>${id ? 'Contraseña nueva (vacía para no cambiarla)' : 'Contraseña'}<input name="clave" minlength="6" maxlength="100" autocomplete="off" ${id ? '' : 'required'}></label><p>Anótela y désela a la persona: después de guardar no se puede volver a ver, solo cambiar.</p>`, 'Guardar', 'guardarAcceso', { id }, 'Acceso guardado.');
+  if (a === 'borrarCamion') ventana('Borrar ' + esc(c.nombre), '<p>Se borran sus datos y los proyectos ya no podrán pedirlo. Las solicitudes pasadas se conservan. Esto no se puede deshacer.</p>', 'Sí, borrar', 'borrarCamion', { id }, 'Camión borrado.', true);
+  if (a === 'borrarAcceso') ventana('Borrar el acceso de ' + esc(p.persona || p.proyecto), `<p>${esc(p.persona || 'Esta persona')} ya no podrá entrar a ${esc(p.proyecto)}. Las solicitudes del proyecto se conservan en el historial. Esto no se puede deshacer.</p>`, 'Sí, borrar', 'borrarAcceso', { id }, 'Acceso borrado.', true);
+  if (a === 'borrar') ventana('Borrar la solicitud de ' + esc(s.proyecto), res + '<p>Desaparece también para el proyecto y de los reportes. Esto no se puede deshacer.</p>', 'Sí, borrar', 'borrarSolicitud', { id }, 'Solicitud borrada.', true);
+  if (a === 'editar') ventana('Editar solicitud de ' + esc(s.proyecto), `<label>Camión<select name="camionId">${E.camiones.some((x) => x.id === s.camionId) ? '' : `<option value="${esc(s.camionId)}" selected>${esc(s.camion)}</option>`}${E.camiones.map((x) => `<option value="${esc(x.id)}"${x.id === s.camionId ? ' selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select></label><label>Fecha<input type="date" name="fecha" required value="${esc(s.fecha)}"></label><div class="horas"><label>Desde<input type="time" name="desde" required value="${esc(s.desde)}"></label><label>Hasta<input type="time" name="hasta" required value="${esc(s.hasta)}"></label></div><label>Trabajo<textarea name="descripcion" maxlength="500" required>${esc(s.descripcion)}</textarea></label>`, 'Guardar', 'editarSolicitud', { id }, 'Solicitud actualizada.');
+  if (a === 'acceso') ventana(id ? 'Editar acceso' : 'Agregar acceso', `<label>Proyecto<input name="proyecto" maxlength="60" required value="${esc(p.proyecto)}"></label><label>Persona<input name="persona" maxlength="60" value="${esc(p.persona)}"></label><label>${id ? 'Contraseña nueva (vacía para no cambiarla)' : 'Contraseña'}<input name="clave" minlength="6" maxlength="100" autocomplete="off" ${id ? '' : 'required'}></label><p>Anótela y désela a la persona: después de guardar no se puede volver a ver, solo cambiar.</p>`, 'Guardar', 'guardarAcceso', { id }, 'Acceso guardado.');
   if (a === 'bloquear' || a === 'activar') { b.disabled = true; try { await hacer('activarAcceso', { id, activo: a === 'activar' }, a === 'activar' ? 'Acceso activado.' : 'Acceso bloqueado.'); } catch (x) { b.disabled = false; avisar(x.message, true); } }
 });
 
